@@ -1,4 +1,4 @@
-﻿import os
+import os
 import numpy
 import hashlib
 
@@ -697,6 +697,10 @@ class ExportNTEMI:
     def _build_branch_key_lines(self) -> list[str]:
         lines: list[str] = []
         for key_name, mkey_list in self.blueprint_model.keyname_mkey_dict.items():
+            # Named controls belong to the shared included configuration.
+            registry = getattr(GlobalConfig, "shared_switch_registry", None)
+            if registry is not None and key_name in registry.keys:
+                continue
             lines.append(f"[Key_{key_name}]")
             for mkey in mkey_list:
                 lines.append(f"key = {mkey}")

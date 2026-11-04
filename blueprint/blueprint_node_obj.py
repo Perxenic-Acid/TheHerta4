@@ -732,6 +732,38 @@ class SSMTNode_SwitchKey(SSMTNodeBase):
         op_rem.node_name = self.name
 
 
+class SSMTNode_LogicGate(SSMTNodeBase):
+    # Object flow remains separate from the two switch-state predicates.
+    # Explicit aliases make conditions stable when nodes are rearranged.
+    bl_idname = 'SSMTNode_LogicGate'
+    bl_label = '逻辑门'
+    bl_icon = 'NODE'
+
+    operation: bpy.props.EnumProperty(
+        name="逻辑运算", default='AND',
+        items=[(op, op, op) for op in ('AND', 'OR', 'NOT', 'XOR', 'NAND', 'NOR', 'XNOR')],
+    ) # type: ignore
+    alias_a: bpy.props.StringProperty(name="变量 A", description="切换键的变量别名，不含 $") # type: ignore
+    state_a: bpy.props.IntProperty(name="状态 A", default=0, min=0) # type: ignore
+    alias_b: bpy.props.StringProperty(name="变量 B", description="切换键的变量别名，不含 $") # type: ignore
+    state_b: bpy.props.IntProperty(name="状态 B", default=0, min=0) # type: ignore
+
+    def init(self, context):
+        # Use the standard object sockets so groups and Hash textures can pass through.
+        self.inputs.new('SSMTSocketObject', iface_("输入"))
+        self.outputs.new('SSMTSocketObject', iface_("输出"))
+        self.width = 240
+
+    def draw_buttons(self, context, layout):
+        # NOT has a single operand; its hidden B fields are ignored on export.
+        layout.prop(self, "operation")
+        layout.prop(self, "alias_a")
+        layout.prop(self, "state_a")
+        if self.operation != 'NOT':
+            layout.prop(self, "alias_b")
+            layout.prop(self, "state_b")
+
+
 class SSMTNode_Result_Output(SSMTNodeBase):
     '''Result Output Node'''
     bl_idname = 'SSMTNode_Result_Output'
@@ -1004,6 +1036,7 @@ classes = (
     SSMTNode_Object_Group,
     SSMTNode_Result_Output,
     SSMTNode_SwitchKey,
+    SSMTNode_LogicGate,
     SSMT_OT_SwitchKey_AddSocket,
     SSMT_OT_SwitchKey_RemoveSocket,
 )

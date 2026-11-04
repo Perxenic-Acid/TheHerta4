@@ -75,7 +75,14 @@ class M_IniHelperGUI:
         特别感谢：SinsOfSeven
         '''
 
-        if not GlobalProperties.generate_branch_mod_gui():
+        # One GUI owns shared aliases; anonymous controls remain output-local.
+        registry = getattr(GlobalConfig, "shared_switch_registry", None)
+        if registry is not None:
+            key_name_mkey_dict = {
+                name: key for name, key in key_name_mkey_dict.items()
+                if name not in registry.keys
+            }
+        if not key_name_mkey_dict or not GlobalProperties.generate_branch_mod_gui():
             return
 
         M_IniHelperGUI.copy_res_to_mod_folder()

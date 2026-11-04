@@ -1,5 +1,6 @@
 ﻿from ..utils.ssmt_error_utils import SSMTErrorUtils
 from ..common.m_key import M_Key
+from ..common.logic_condition import condition_string
 
 from dataclasses import dataclass, field
 from typing import Optional
@@ -119,14 +120,8 @@ class DrawCallModel:
         return self.match_submesh_name
 
     def get_condition_str(self) -> str:
-        if len(self.work_key_list) == 0:
-            return ""
-
-        condition_str_list = []
-        for work_key in self.work_key_list:
-            condition_str_list.append(work_key.key_name + " == " + str(work_key.tmp_value))
-
-        return " && ".join(condition_str_list)
+        # Share condition formatting with Hash textures to preserve gate semantics.
+        return condition_string(self.work_key_list)
 
     def get_drawindexed_str(self, obj_name_draw_offset_dict: Optional[dict[str, int]] = None) -> str:
         draw_offset = self.index_offset if obj_name_draw_offset_dict is None else obj_name_draw_offset_dict.get(self.obj_name, self.index_offset)

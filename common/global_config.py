@@ -68,6 +68,9 @@ class GlobalConfig:
     以及当前生成Mod的数量，每个DrawIB都是一个Mod。
     使用全局变量来避免过于复杂的变量传递。
     '''
+    # Export-session registry; shared alias controls belong to one included file.
+    shared_switch_registry = None
+
     global_key_index: int = 0
     generated_mod_number: int = 0
     # Temporary INI stem used when a blueprint contains chained output nodes.

@@ -1,4 +1,4 @@
-﻿import os
+import os
 import shutil
 
 from .m_ini_builder import *
@@ -733,6 +733,13 @@ class M_IniHelper:
 
     @staticmethod
     def add_branch_key_sections(ini_builder:M_IniBuilder,key_name_mkey_dict:dict[str,M_Key]):
+        # Shared aliases are declared once in the blueprint controls configuration.
+        # Local active flags remain necessary for draw detection in every output.
+        registry = getattr(GlobalConfig, "shared_switch_registry", None)
+        local_keys = {
+            name: key for name, key in key_name_mkey_dict.items()
+            if registry is None or name not in registry.keys
+        }
 
         if len(key_name_mkey_dict.keys()) != 0:
             constants_section = M_IniSection(M_SectionType.Constants)
@@ -741,7 +748,7 @@ class M_IniHelper:
             for i in range(GlobalConfig.generated_mod_number):
                 constants_section.append("global $active" + str(i))
 
-            for mkey in key_name_mkey_dict.values():
+            for mkey in local_keys.values():
                 key_str = "global persist " + mkey.key_name + " = " + str(mkey.initialize_value)
                 constants_section.append(key_str) 
 
@@ -759,7 +766,7 @@ class M_IniHelper:
         key_number = 0
         if len(key_name_mkey_dict.keys()) != 0:
 
-            for mkey in key_name_mkey_dict.values():
+            for mkey in local_keys.values():
                 key_section = M_IniSection(M_SectionType.Key)
                 key_section.append("[KeySwap_" + str(key_number) + "]")
                 

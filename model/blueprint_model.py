@@ -8,6 +8,8 @@ from ..utils.log_utils import LOG
 from ..utils.vertexgroup_utils import VertexGroupUtils
 
 from ..common.m_key import M_Key
+from ..common.logic_condition import gate_condition
+from ..common.blueprint_switches import BlueprintSwitches
 from ..common.global_properties import GlobalProperties
 from .draw_call_model import DrawCallModel
 from .submesh_model import SubMeshModel
@@ -55,7 +57,11 @@ class BluePrintModel:
 
         # Nodes sharing an explicit alias share one INI variable.  Its period
         # is the LCM of the participating nodes' branch counts.
-        self._switch_alias_state_counts = self._collect_switch_alias_state_counts(tree)
+        # Alias declarations depend on the blueprint, not on this output's meshes.
+        # Copy metadata so local branch traversal cannot mutate the shared registry.
+        switches = BlueprintSwitches.collect(tree, GlobalConfig.get_workspace_name())
+        self._switch_alias_state_counts = switches.counts
+        self.keyname_mkey_dict.update(copy.deepcopy(switches.keys))
 
         print(tree)
         output_node = output_node or BlueprintExportHelper.get_node_from_bl_idname(
@@ -65,7 +71,10 @@ class BluePrintModel:
             raise ValueError("当前蓝图缺少 Generate Mod 输出节点")
 
         print("BluePrintModel: 输出节点连接的节点数量: " + str(len(BlueprintExportHelper.get_connected_nodes(output_node))))
+        self._logic_gate_references = set()
         self.parse_current_node(output_node, [])
+        # Referenced aliases already exist even when their switch has no mesh links.
+        # Output boundaries continue to delimit geometry, never variable visibility.
 
     @classmethod
     def _normalize_switch_key_alias(cls, switch_node: bpy.types.Node) -> str:
@@ -95,27 +104,8 @@ class BluePrintModel:
 
     @classmethod
     def _collect_switch_alias_state_counts(cls, root_tree) -> dict[str, int]:
-        counts: dict[str, list[int]] = {}
-        visited_trees = set()
-
-        def visit(tree):
-            if tree is None or id(tree) in visited_trees:
-                return
-            visited_trees.add(id(tree))
-            for node in getattr(tree, "nodes", []):
-                if getattr(node, "bl_idname", "") == SSMTNode_SwitchKey.bl_idname:
-                    alias = cls._normalize_switch_key_alias(node)
-                    branch_count = len(getattr(node, "inputs", []))
-                    if alias and branch_count > 1:
-                        counts.setdefault(alias, []).append(branch_count)
-                if getattr(node, "bl_idname", "") == GROUP_NODE_IDNAME:
-                    visit(getattr(node, "node_tree", None))
-
-        visit(root_tree)
-        return {
-            alias: math.lcm(*branch_counts)
-            for alias, branch_counts in counts.items()
-        }
+        # Keep preview scans consistent with export-session alias discovery.
+        return BlueprintSwitches.collect(root_tree).counts
 
     def parse_current_node(self, current_node:bpy.types.Node, chain_key_list:list[M_Key]):
         for input_socket in current_node.inputs:
@@ -141,6 +131,18 @@ class BluePrintModel:
             # 如果是单纯的分组节点，则不进行任何处理直接传递下去
             self.parse_current_node(unknown_node, chain_key_list)
 
+        elif unknown_node.bl_idname == 'SSMTNode_LogicGate':
+            # Gate predicates filter the incoming object or Hash texture branch.
+            # A copied chain keeps sibling branches independent.
+            condition, references = gate_condition(
+                unknown_node.operation,
+                unknown_node.alias_a, unknown_node.state_a,
+                unknown_node.alias_b, unknown_node.state_b,
+                self._switch_alias_state_counts,
+            )
+            self._logic_gate_references.update(references)
+            self.parse_current_node(unknown_node, chain_key_list + [condition])
+
         elif unknown_node.bl_idname == SSMTNode_SwitchKey.bl_idname:
             # 如果是按键切换节点，则该节点所有的分支节点，并逐个处理
             # 这里我们直接遍历所有的inputs，而不是get_connected_nodes，
@@ -164,7 +166,9 @@ class BluePrintModel:
                 # 如果没有任何连接，不做处理
                 return
 
-            if len(valid_input_sockets) == 1:
+            # An explicit alias is a public variable even with a single state.
+            # Unnamed single-state switches retain their pass-through behavior.
+            if len(valid_input_sockets) == 1 and not self._normalize_switch_key_alias(unknown_node):
                 # 如果只有 1 个有效分支端口：
                 # 1. 如果它是连接的 -> 视为 Group 节点透传
                 # 2. 如果它是断开的 -> 视为无意义，不做处理(上面all_socket_linked已过滤)

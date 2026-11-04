@@ -16,6 +16,7 @@ import bpy
 
 from .m_ini_builder import M_IniBuilder, M_IniSection, M_SectionType
 from .global_config import GlobalConfig
+from .logic_condition import condition_string
 from .texture_naming import (
     default_texture_filename,
     default_texture_resource_name,
@@ -32,10 +33,8 @@ class HashTextureBinding:
     work_key_list: list = field(default_factory=list)
 
     def get_condition_str(self) -> str:
-        return " && ".join(
-            f"{work_key.key_name} == {work_key.tmp_value}"
-            for work_key in self.work_key_list
-        )
+        # Hash bindings use the same gate conditions as mesh draw calls.
+        return condition_string(self.work_key_list)
 
 
 class M_TextureHelper:

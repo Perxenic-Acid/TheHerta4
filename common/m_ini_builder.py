@@ -144,7 +144,8 @@ class M_IniBuilder:
         # print("new ini sha256: " + sha256)
         if ini_sha256 != sha256:
             print("Write new mod ini because sha256 is not same.")
-            with open(config_ini_path,"w") as f:
+            # INI readers and hash calculation use UTF-8, including GUI comments.
+            with open(config_ini_path,"w", encoding="utf-8", newline="\n") as f:
                 f.writelines(self.line_list)
         else:
             print("Skip write mod ini becuase sha256 is same, ini file content not changed so we are safe to skip.")
@@ -222,7 +223,8 @@ class M_IniBuilder:
         # print("new ini sha256: " + sha256)
         if ini_sha256 != sha256:
             print("Write new mod ini because sha256 is not same.")
-            with open(config_ini_path,"w") as f:
+            # INI readers and hash calculation use UTF-8, including GUI comments.
+            with open(config_ini_path,"w", encoding="utf-8", newline="\n") as f:
                 f.writelines(self.line_list)
         else:
             print("Skip write mod ini becuase sha256 is same, ini file content not changed so we are safe to skip.")

@@ -11,6 +11,12 @@ from ..utils.translate_utils import rpt_
 
 from ..common.global_config import GlobalConfig
 from ..common.global_config import LogicName
+from ..common.blueprint_switches import BlueprintSwitches
+from ..common.global_properties import GlobalProperties
+from ..common.m_ini_builder import M_IniBuilder, M_IniSection, M_SectionType
+from ..common.m_ini_helper_gui import M_IniHelperGUI
+from ..common.m_custom_shader_helper import M_CustomShaderHelper
+import copy
 
 from ..games.efmi import ExportEFMI
 from ..games.gimi import ExportGIMI
@@ -152,7 +158,67 @@ def _export_regular_output(tree, context, output_node, config_name):
     generated = [path for path in generated if os.path.isfile(path)]
     if not generated:
         raise ValueError(f"输出节点 '{output_node.name}' 未生成 INI 文件")
+    registry = getattr(GlobalConfig, "shared_switch_registry", None)
+    if registry is not None and registry.keys:
+        for path in generated:
+            with open(path, "r", encoding="utf-8") as stream:
+                body = stream.read()
+            body = re.sub(r"\n;sha256=[0-9a-fA-F]+\s*\Z", "\n", body)
+            body = registry.qualify_ini(body)
+            digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
+            with open(path, "w", encoding="utf-8", newline="\n") as stream:
+                stream.write(body + f"\n;sha256={digest}\n")
     return generated
+
+
+def _write_shared_switch_config(registry):
+    # Each generated root includes this file once, ahead of its output parents.
+    # Explicit namespace references keep every child configuration independent.
+    builder = M_IniBuilder()
+    namespace = M_IniSection(M_SectionType.NameSpace)
+    namespace.append("namespace = " + registry.namespace)
+    builder.append_section(namespace)
+    constants = M_IniSection(M_SectionType.Constants)
+    constants.SectionName = "Constants"
+    constants.append("global $active0 = 0")
+    # The GUI helper declares its own activation flag when enabled.
+    if not GlobalProperties.generate_branch_mod_gui():
+        constants.append("global $ActiveCharacter = 0")
+    controls = {}
+    for index, (name, source) in enumerate(registry.keys.items()):
+        key = copy.deepcopy(source)
+        key.key_name = "$switch_" + name[1:]
+        controls[key.key_name] = key
+        constants.append(f"global persist {key.key_name} = {key.initialize_value}")
+        # A constant state or a GUI-only control needs no empty keyboard binding.
+        if not key.initialize_vk_str or len(key.value_list) < 2:
+            continue
+        section = M_IniSection(M_SectionType.Key)
+        section.append(f"[KeySharedSwitch_{index}]")
+        if key.comment:
+            section.append("; " + key.comment.replace("\n", " ").replace("\r", " "))
+        section.append("condition = $active0 == 1")
+        section.append("key = " + key.initialize_vk_str)
+        section.append("type = cycle")
+        section.append(key.key_name + " = " + ",".join(map(str, key.value_list)))
+        builder.append_section(section)
+    builder.append_section(constants)
+    present = M_IniSection(M_SectionType.Present)
+    present.SectionName = "Present"
+    present.append("post $active0 = 0")
+    present.append("post $ActiveCharacter = 0")
+    builder.append_section(present)
+    # Reuse the existing GUI implementation inside the shared namespace once.
+    # Restore session state even if resource copying or GUI generation fails.
+    previous = GlobalConfig.shared_switch_registry
+    GlobalConfig.shared_switch_registry = None
+    try:
+        M_IniHelperGUI.add_branch_mod_gui_section(builder, controls)
+    finally:
+        GlobalConfig.shared_switch_registry = previous
+    path = os.path.join(GlobalConfig.path_generate_mod_folder(), registry.namespace + ".cfg")
+    builder.save_to_file(path)
+    return path
 
 
 def _generate_output_node(tree, context, output_node, state, *, is_root=False):
@@ -170,6 +236,8 @@ def _generate_output_node(tree, context, output_node, state, *, is_root=False):
     state["active"].add(output_node)
     try:
         upstream_paths = []
+        if is_root and state.get("shared_switch_path"):
+            upstream_paths.append(state["shared_switch_path"])
         for parent in _direct_upstream_outputs(output_node):
             upstream_paths.extend(_generate_output_node(tree, context, parent, state))
 
@@ -224,6 +292,15 @@ def generate_mod_from_output_node(tree, context, output_node, report_callback):
         "active": set(), "generated": {}, "used_names": set(), "output_index": 0,
     }
     try:
+        # Collect all alias controls before generating any member of the Include graph.
+        # A free-standing switch contributes metadata without exporting its meshes.
+        M_CustomShaderHelper.begin_export()
+        registry = BlueprintSwitches.collect(tree, GlobalConfig.get_workspace_name())
+        GlobalConfig.shared_switch_registry = registry
+        if registry.keys:
+            os.makedirs(GlobalConfig.path_generate_mod_folder(), exist_ok=True)
+            state["shared_switch_path"] = _write_shared_switch_config(registry)
+            state["used_names"].add(os.path.basename(state["shared_switch_path"]).casefold())
         _generate_output_node(tree, context, output_node, state, is_root=True)
     except (FaceModExportError, OSError, ValueError) as error:
         BlueprintExportHelper.runtime_output_node = None
@@ -231,6 +308,9 @@ def generate_mod_from_output_node(tree, context, output_node, report_callback):
         TimerUtils.End("GenerateMod Mod")
         report_callback({'ERROR'}, str(error))
         return {'CANCELLED'}
+    finally:
+        # Never leak shared-control ownership into the next export or preview.
+        GlobalConfig.shared_switch_registry = None
 
     TimerUtils.End("GenerateMod Mod")
     report_callback({'INFO'}, rpt_("生成Mod成功！"))
