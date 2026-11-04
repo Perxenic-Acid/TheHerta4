@@ -1,4 +1,4 @@
-﻿from ..utils.ssmt_error_utils import SSMTErrorUtils
+from ..utils.ssmt_error_utils import SSMTErrorUtils
 from ..common.m_key import M_Key
 from ..common.logic_condition import condition_string
 
@@ -22,6 +22,10 @@ class DrawCallModel:
 
     # 通过蓝图 Texture 节点的 Slot 出口连接上来的贴图
     slot_texture_node_list:list = field(init=False,repr=False,default_factory=list)
+
+    # Conditional Slot branches retain both the destination slot and key predicates.
+    # Their resources are collected alongside directly connected texture nodes.
+    conditional_slot_texture_bindings: list = field(init=False, repr=False, default_factory=list)
 
     # 通过 Object Info 的 CustomShader 输入连接上来的自定义命令列表
     custom_shader_node_list:list = field(init=False,repr=False,default_factory=list)

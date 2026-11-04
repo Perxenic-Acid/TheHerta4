@@ -13,7 +13,7 @@ class BlueprintSwitches:
     keys: dict
 
     @classmethod
-    def collect(cls, tree, workspace_name=""):
+    def collect(cls, tree, workspace_name="", output_node=None):
         # Visit reusable groups once; their explicit aliases are shared too.
         # Muted nodes do not define runtime controls or enlarge state periods.
         keys = {}
@@ -53,7 +53,38 @@ class BlueprintSwitches:
                     visit(getattr(node, "node_tree", None))
 
         visit(tree)
+        if output_node is not None:
+            # Reachability selects controls, while discovery still resolves free aliases.
+            # Include parents belong to the same export; unused legacy nodes do not.
+            used = set()
+            walked = set()
+
+            def use(node):
+                if id(node) in walked or getattr(node, "mute", False):
+                    return
+                walked.add(id(node))
+                kind = getattr(node, "bl_idname", "")
+                if kind == "SSMTNode_SwitchKey":
+                    alias = str(getattr(node, "key_alias", "") or "").strip()
+                    if alias:
+                        used.add("$" + alias)
+                if kind == "SSMTNode_LogicGate":
+                    used.add("$" + str(getattr(node, "alias_a", "") or "").strip())
+                    if getattr(node, "operation", "") != "NOT":
+                        used.add("$" + str(getattr(node, "alias_b", "") or "").strip())
+                if kind == "SSMTBlueprintGroupNode":
+                    for inner in getattr(getattr(node, "node_tree", None), "nodes", []):
+                        if getattr(inner, "bl_idname", "") == "NodeGroupOutput":
+                            use(inner)
+                for socket in getattr(node, "inputs", []):
+                    for link in getattr(socket, "links", []):
+                        use(link.from_node)
+
+            use(output_node)
+            keys = {name: key for name, key in keys.items() if name in used}
         for name, count in counts.items():
+            if name not in keys:
+                continue
             keys[name].value_list = list(range(count))
         # Namespace identity is stable across exports and distinct across blueprints.
         identity = workspace_name + "\0" + str(getattr(tree, "name", ""))

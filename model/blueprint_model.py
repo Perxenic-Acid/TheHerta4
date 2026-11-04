@@ -27,7 +27,7 @@ from ..blueprint.blueprint_node_group import (
     GROUP_OUTPUT_IDNAME,
     _group_socket_for_interface,
 )
-from ..common.m_texture_helper import HashTextureBinding
+from ..common.m_texture_helper import HashTextureBinding, SlotTextureBinding
 from ..common.m_custom_shader_helper import M_CustomShaderHelper
 
 
@@ -55,21 +55,24 @@ class BluePrintModel:
         if not tree:
             raise ValueError("未找到当前蓝图树，请先打开正确的蓝图编辑器")
 
-        # Nodes sharing an explicit alias share one INI variable.  Its period
-        # is the LCM of the participating nodes' branch counts.
-        # Alias declarations depend on the blueprint, not on this output's meshes.
-        # Copy metadata so local branch traversal cannot mutate the shared registry.
-        switches = BlueprintSwitches.collect(tree, GlobalConfig.get_workspace_name())
-        self._switch_alias_state_counts = switches.counts
-        self.keyname_mkey_dict.update(copy.deepcopy(switches.keys))
-
-        print(tree)
         output_node = output_node or BlueprintExportHelper.get_node_from_bl_idname(
             tree, SSMTNode_Result_Output.bl_idname
         )
         if not output_node:
             raise ValueError("当前蓝图缺少 Generate Mod 输出节点")
 
+        # Nodes sharing an explicit alias share one INI variable.  Its period
+        # is the LCM of the participating nodes' branch counts.
+        # Alias declarations depend on the blueprint, not on this output's meshes.
+        # Copy metadata so local branch traversal cannot mutate the shared registry.
+        switches = BlueprintSwitches.collect(tree, GlobalConfig.get_workspace_name())
+        self._switch_alias_state_counts = switches.counts
+        used_switches = BlueprintSwitches.collect(tree, GlobalConfig.get_workspace_name(), output_node=output_node) if output_node is not None else switches
+        self.keyname_mkey_dict.update(copy.deepcopy(used_switches.keys))
+        self._slot_texture_target = None
+        self._switch_node_key_names = {}
+
+        print(tree)
         print("BluePrintModel: 输出节点连接的节点数量: " + str(len(BlueprintExportHelper.get_connected_nodes(output_node))))
         self._logic_gate_references = set()
         self.parse_current_node(output_node, [])
@@ -90,6 +93,15 @@ class BluePrintModel:
         if key_alias:
             return key_alias, False
 
+        # One physical switch keeps one variable across every outgoing branch.
+        # Group instances remain independent when no explicit alias is supplied.
+        pointer = lambda node: node.as_pointer() if hasattr(node, "as_pointer") else id(node)
+        identity = (pointer(switch_node), tuple(pointer(node) for node in getattr(self, "_group_instance_stack", [])))
+        cache = getattr(self, "_switch_node_key_names", None)
+        if cache is None:
+            cache = self._switch_node_key_names = {}
+        if identity in cache:
+            return cache[identity], False
         key_name = "$swapkey" + str(GlobalConfig.global_key_index)
         while (
             key_name in self.keyname_mkey_dict
@@ -100,6 +112,7 @@ class BluePrintModel:
 
         if key_name in self.keyname_mkey_dict:
             raise ValueError("按键切换节点的变量名重复: " + key_name)
+        cache[identity] = key_name
         return key_name, True
 
     @classmethod
@@ -127,7 +140,7 @@ class BluePrintModel:
         if unknown_node.bl_idname == GROUP_NODE_IDNAME:
             self._parse_custom_group(unknown_node, chain_key_list)
 
-        elif unknown_node.bl_idname == SSMTNode_Object_Group.bl_idname:
+        elif unknown_node.bl_idname in {SSMTNode_Object_Group.bl_idname, 'NodeReroute'}:
             # 如果是单纯的分组节点，则不进行任何处理直接传递下去
             self.parse_current_node(unknown_node, chain_key_list)
 
@@ -254,6 +267,7 @@ class BluePrintModel:
                         submesh_name=submesh_name,
                     )
                     obj_model.work_key_list = copy.deepcopy(chain_key_list)
+                    self._populate_slot_textures(unknown_node, obj_model, chain_key_list)
                     obj_model.custom_shader_node_list.extend(custom_shader_nodes)
                     self.ordered_draw_obj_data_model_list.append(obj_model)
                     self._unico_temp_objects.append(temp_obj)
@@ -272,16 +286,7 @@ class BluePrintModel:
 
                 obj_model.work_key_list = copy.deepcopy(chain_key_list)
 
-                # 收集通过 Slot 出口连接上来的 Texture 节点
-                for idx, item in enumerate(getattr(unknown_node, 'texture_slot_items', [])):
-                    socket = unknown_node._get_texture_socket_by_item_index(idx)
-                    if socket is None or not socket.is_linked:
-                        continue
-                    for link in socket.links:
-                        texture_node = link.from_node
-                        if getattr(texture_node, "bl_idname", "") == SSMTNode_Texture.bl_idname:
-                            # 携带 slot item，导出时按 effective_slot_key 生成键名
-                            obj_model.slot_texture_node_list.append((item, texture_node))
+                self._populate_slot_textures(unknown_node, obj_model, chain_key_list)
 
                 obj_model.custom_shader_node_list.extend(custom_shader_nodes)
                 
@@ -302,6 +307,15 @@ class BluePrintModel:
 
         elif unknown_node.bl_idname == SSMTNode_Texture.bl_idname:
             # Texture 节点：Hash 出口沿蓝图链路传递，因此也必须保留当前分支条件。
+            # Slot evaluation reuses the same switch/group/gate traversal as meshes.
+            # Stop here so a Slot branch never becomes a Hash override as a side effect.
+            target = getattr(self, "_slot_texture_target", None)
+            if target is not None:
+                model, item = target
+                model.conditional_slot_texture_bindings.append(SlotTextureBinding(
+                    item, unknown_node, copy.deepcopy(chain_key_list),
+                ))
+                return
             hash_socket = unknown_node.outputs.get("Hash")
             if hash_socket and hash_socket.is_linked:
                 hash_binding = HashTextureBinding(
@@ -315,6 +329,29 @@ class BluePrintModel:
                     for item in self.hash_texture_node_list
                 ):
                     self.hash_texture_node_list.append(hash_binding)
+
+    def _populate_slot_textures(self, node, model, chain):
+        # Direct Slot links retain their existing representation and output format.
+        # Branching links are evaluated separately for each destination object/slot.
+        for index, item in enumerate(getattr(node, "texture_slot_items", [])):
+            socket = node._get_texture_socket_by_item_index(index)
+            if socket is None or not socket.is_linked:
+                continue
+            for link in socket.links:
+                source = link.from_node
+                if source.bl_idname == SSMTNode_Texture.bl_idname:
+                    if not source.mute:
+                        model.slot_texture_node_list.append((item, source))
+                    continue
+                previous = getattr(self, "_slot_texture_target", None)
+                self._slot_texture_target = (model, item)
+                try:
+                    if source.bl_idname == GROUP_INPUT_IDNAME:
+                        self._parse_group_input(source, link.from_socket, chain)
+                    else:
+                        self.parse_single_node(source, chain)
+                finally:
+                    self._slot_texture_target = previous
 
     def _parse_custom_group(self, group_node: bpy.types.Node, chain_key_list: list[M_Key]):
         """Expand an SSMT group through its Group Output nodes."""

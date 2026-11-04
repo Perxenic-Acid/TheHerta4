@@ -59,7 +59,12 @@ class SubMeshModel:
         result = []
         seen = set()
         for drawcall_model in self.drawcall_model_list:
-            for slot_item, texture_node in getattr(drawcall_model, "slot_texture_node_list", []):
+            # Resource generation and file copying need every conditional leaf too.
+            # Conditions are emitted per draw call, never flattened into global binds.
+            bindings = list(getattr(drawcall_model, "slot_texture_node_list", []))
+            bindings.extend((binding.slot_item, binding.texture_node)
+                            for binding in getattr(drawcall_model, "conditional_slot_texture_bindings", []))
+            for slot_item, texture_node in bindings:
                 key = (id(slot_item), id(texture_node))
                 if key in seen:
                     continue

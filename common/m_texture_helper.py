@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 
 import bpy
 
@@ -34,6 +35,18 @@ class HashTextureBinding:
 
     def get_condition_str(self) -> str:
         # Hash bindings use the same gate conditions as mesh draw calls.
+        return condition_string(self.work_key_list)
+
+
+@dataclass
+class SlotTextureBinding:
+    # A Slot branch targets a shader slot rather than a texture Hash override.
+    # Keep its predicates separate from the mesh visibility condition.
+    slot_item: object
+    texture_node: object
+    work_key_list: list = field(default_factory=list)
+
+    def get_condition_str(self):
         return condition_string(self.work_key_list)
 
 
@@ -380,15 +393,20 @@ class M_TextureHelper:
         """把 Texture 节点指定的源文件拷贝/转换到生成目录的 Textures 文件夹。"""
         texture_node_list = list(texture_node_list)
         cls.prepare_texture_names(texture_node_list)
+        # Validate the entire referenced set before writing any texture output.
+        # Missing files must fail export instead of producing a success message.
+        missing = []
+        for texture_node in texture_node_list:
+            path = cls._node_source_path(texture_node)
+            if not path or not os.path.isfile(path):
+                missing.append(f"{getattr(texture_node, 'name', 'Texture')}: {path or '(empty path)'}")
+        if missing:
+            raise ValueError("引用的源贴图文件不存在，未完成导出:\n" + "\n".join(sorted(set(missing))))
         if not os.path.exists(output_texture_folder):
             os.makedirs(output_texture_folder, exist_ok=True)
 
         for texture_node in texture_node_list:
             source_path = cls._node_source_path(texture_node)
-            if not source_path or not os.path.exists(source_path):
-                print(f"[M_TextureHelper] 源贴图文件不存在，跳过: {source_path}")
-                continue
-
             target_filename = cls._node_texture_filename(texture_node)
             target_path = os.path.join(output_texture_folder, target_filename)
             if os.path.exists(target_path) and cls.detect_dds_format(target_path):
@@ -606,6 +624,20 @@ class M_TextureHelper:
             seen_keys.add(key)
             value_prefix = "" if slot_key.startswith("ps-t") else "ref "
             lines.append(f"{slot_key} = {value_prefix}{resource_name}")
+        # Each branch is scoped around its own binding, before the mesh draw.
+        # Empty switch states intentionally leave that slot's incoming binding intact.
+        for binding in getattr(drawcall_model, "conditional_slot_texture_bindings", []):
+            condition = binding.get_condition_str()
+            leaf = SimpleNamespace(slot_texture_node_list=[(binding.slot_item, binding.texture_node)])
+            branch_lines = cls.get_slot_texture_lines_for_drawcall(leaf)
+            if not branch_lines:
+                continue
+            if condition:
+                lines.append("if " + condition)
+                lines.extend("  " + line for line in branch_lines)
+                lines.append("endif")
+            else:
+                lines.extend(branch_lines)
         return lines
 
     @classmethod
@@ -614,7 +646,10 @@ class M_TextureHelper:
 
         不能依赖生成后的资源名：用户可以把 NormalMap 资源重命名为任意字符串。
         """
-        for slot_item, texture_node in getattr(drawcall_model, "slot_texture_node_list", []):
+        bindings = list(getattr(drawcall_model, "slot_texture_node_list", []))
+        bindings.extend((binding.slot_item, binding.texture_node)
+                        for binding in getattr(drawcall_model, "conditional_slot_texture_bindings", []))
+        for slot_item, texture_node in bindings:
             slot_key = str(getattr(slot_item, "effective_slot_key", "") or "").lower()
             slot_type = str(getattr(slot_item, "slot_type", "") or "").lower()
             mark_name = str(getattr(texture_node, "mark_name", "") or "").lower()

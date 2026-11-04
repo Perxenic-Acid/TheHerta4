@@ -295,7 +295,7 @@ def generate_mod_from_output_node(tree, context, output_node, report_callback):
         # Collect all alias controls before generating any member of the Include graph.
         # A free-standing switch contributes metadata without exporting its meshes.
         M_CustomShaderHelper.begin_export()
-        registry = BlueprintSwitches.collect(tree, GlobalConfig.get_workspace_name())
+        registry = BlueprintSwitches.collect(tree, GlobalConfig.get_workspace_name(), output_node=output_node)
         GlobalConfig.shared_switch_registry = registry
         if registry.keys:
             os.makedirs(GlobalConfig.path_generate_mod_folder(), exist_ok=True)
